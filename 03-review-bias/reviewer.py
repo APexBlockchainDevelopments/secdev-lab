@@ -96,7 +96,8 @@ def ask(provider, model, messages, system=SYSTEM):
         with urllib.request.urlopen(request, timeout=300) as response:
             answer = json.load(response)
     except urllib.error.HTTPError as error:
-        detail = error.read(500).decode(errors="replace")
+        with error:
+            detail = error.read(500).decode(errors="replace")
         raise SystemExit(f"{provider} answered HTTP {error.code}: {detail}") from None
 
     if provider == "anthropic":
