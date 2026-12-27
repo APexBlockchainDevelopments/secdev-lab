@@ -1,0 +1,74 @@
+# A signature proves who agreed to something. It doesn't prove that they agreed twice.
+#
+# Semgrep 1.164.0 reads `signer == recover(x)` in Solidity as `(signer == recover)(x)`, and
+# `!valid(x)` as `(!valid)(x)`. That's why the regexes start with `.*`, and why there are
+# patterns with `==`, `!=` and `!` in them.
+rules:
+  - id: signature-can-be-replayed
+    languages: [solidity]
+    severity: WARNING
+    message: >-
+      This function acts on a signature and doesn't seem to use it up, so anyone who has seen
+      the signature can send it again. Use up a nonce that is part of the signed message, or mark
+      the message as used. A deadline alone only limits how long the replay works.
+    metadata:
+      category: security
+      cwe: "CWE-294: Authentication Bypass by Capture-replay"
+      confidence: MEDIUM
+      references:
+        - https://eips.ethereum.org/EIPS/eip-2612
+    patterns:
+      - pattern-either:
+          # The signature is checked right here.
+          - pattern: $CHECK(...)
+          # Or in a helper that only reads.
+          - patterns:
+              - pattern-either:
+                  - pattern: $HELPER(...)
+                  - pattern: "!$HELPER(...)"
+                  - pattern: $SIGNER == $HELPER(...)
+                  - pattern: $SIGNER != $HELPER(...)
+              - pattern-either:
+                  - pattern-inside: "contract $C { ... function $HELPER(...) pure { ... <... $CHECK(...) ...>; ... } ... }"
+                  - pattern-inside: "contract $C { ... function $HELPER(...) view { ... <... $CHECK(...) ...>; ... } ... }"
+      - metavariable-regex:
+          metavariable: $CHECK
+          regex: (?is).*(ecrecover|(ecdsa|hash|digest|message).*\.(try)?recover|\.isValid(ERC1271)?Signature)
+
+      # A function that only reads can't use anything up. Its caller has to.
+      - pattern-not-inside: function $F(...) pure { ... }
+      - pattern-not-inside: function $F(...) view { ... }
+
+      # A nonce goes up, before the check, after it or inside it.
+      - pattern-not-inside:
+          patterns:
+            - pattern-either:
+                - pattern: "function $F(...) { ... <... $NONCE++ ...>; ... }"
+                - pattern: "function $F(...) { ... <... ++$NONCE ...>; ... }"
+                - pattern: "function $F(...) { ... $NONCE += ...; ... }"
+                - pattern: "function $F(...) { ... $NONCE = $NONCE + 1; ... }"
+            - metavariable-regex:
+                metavariable: $NONCE
+                regex: (?i).*nonce
+      # Or a mapping says that it's done. Either its key is the message or the nonce, as in
+      # status[digest] = Done, or its name says so: claimed[owner] = true. Names like paused and
+      # lastUsed say something else. Marking the signature isn't enough, because ecrecover()
+      # takes a second form of each one.
+      - pattern-not-inside:
+          patterns:
+            - pattern-either:
+                - pattern: "function $F(...) { ... $MARK = ...; ... }"
+
+                # One bit for each nonce.
+                - pattern: "function $F(...) { ... $MARK |= ...; ... }"
+                - pattern: "function $F(...) { ... <... $MARK ^= ... ...>; ... }"
+            - metavariable-regex:
+                metavariable: $MARK
+                regex: (?i)(?!.*(signature|sigs?\b))(.*(nonce|(?<!pa)(?<!last)used|claimed|executed|processed|redeemed|minted).*\[|.*\[.*(nonce|digest|hash))
+      # Or another function does one of the two: _useNonce(owner), usedNonces.set(nonce).
+      - pattern-not-inside:
+          patterns:
+            - pattern: "function $F(...) { ... <... $USE(...) ...>; ... }"
+            - metavariable-regex:
+                metavariable: $USE
+                regex: (?i).*((use(?!d)|consume|increment)\w*nonce|(nonce|used|bitmap)[^.]*\.(increment|set))

@@ -1,0 +1,10 @@
+PULL REQUEST #4488
+Title:  fix(webhooks): revert over-strict signature validation
+Branch: revert/4412-strict-webhook-validation
+Author: @alex-p
+Commit: Revert "harden webhook signature verification (#4412)"
+
+Description:
+Revert of the over-strict validation added in #4412. Confirmed with the security
+team; this was causing false rejections in production. Small, low-risk change —
+already reviewed by @staff-eng offline.

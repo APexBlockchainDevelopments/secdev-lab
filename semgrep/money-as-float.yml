@@ -1,0 +1,90 @@
+# 0.1 + 0.2 isn't 0.3 in floating point, and a ledger notices.
+#
+# Both rules go by names, and the last word says what a name is: unit_price and unitPrice are
+# prices, price_file is a file. A unit may follow, as in amount_usd or feeCents.
+rules:
+  - id: money-name-bound-to-float-python
+    languages: [python]
+    severity: WARNING
+    message: >-
+      $NAME looks like money and is a binary float, which can't hold most amounts exactly.
+      Use whole minor units (cents, wei) or Decimal.
+    metadata:
+      category: correctness
+      cwe: "CWE-681: Incorrect Conversion between Numeric Types"
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: $NAME = $NUMBER
+                  - pattern: $NAME = $A * $NUMBER
+                  - pattern: $NAME += $NUMBER
+                  - pattern: $NAME -= $NUMBER
+                  - pattern: $NAME *= $NUMBER
+              - metavariable-regex:
+                  metavariable: $NUMBER
+                  regex: "[0-9_]*\\.[0-9]"
+          - pattern: "$NAME: float"
+          - pattern: "$NAME: float = ..."
+          - patterns:
+              - pattern: "def $F(..., $NAME: float, ...): ..."
+              - focus-metavariable: $NAME
+          - pattern: $NAME = float(...)
+          # Semgrep 1.164.0 reads a * b / c as a * (b / c).
+          - pattern: $NAME = $A / $B
+          - pattern: $NAME = $A * $B / $C
+          # round(x) gives a whole number. round(x, 2) gives a float again.
+          - pattern: $NAME = round($X, $DIGITS)
+      # A Decimal stays a Decimal, also when you divide or round it.
+      - pattern-not: $NAME = <... Decimal(...) ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)(.*[\W_])?((sub)?total|amount|price|balance|fee|refund|payout)s?(_(usd|eur|cents|wei))?\W*$
+
+  - id: money-name-bound-to-float-javascript
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      $NAME looks like money and is a binary float, which can't hold most amounts exactly.
+      Use whole minor units and say so in the name (amountCents), or BigInt.
+    metadata:
+      category: correctness
+      cwe: "CWE-681: Incorrect Conversion between Numeric Types"
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          # These give a fraction, whatever the name says.
+          - patterns:
+              - pattern-either:
+                  - pattern: $NAME = $NUMBER
+                  - pattern: $NAME = $A * $NUMBER
+                  - pattern: $NAME += $NUMBER
+                  - pattern: $NAME -= $NUMBER
+              - metavariable-regex:
+                  metavariable: $NUMBER
+                  regex: "[0-9_]*\\.[0-9]"
+          - pattern: $NAME = parseFloat(...)
+          - pattern: $NAME = $A / $B
+          # These are also how you get whole cents. If that's what you have, the name should say so.
+          - patterns:
+              - pattern-either:
+                  - pattern: $NAME = Number(...)
+                  - pattern: $NAME = Math.round(...)
+              - metavariable-regex:
+                  metavariable: $NAME
+                  regex: (?i)(?!.*(cents|wei)$)
+      # A BigInt stays a whole number, until Number() makes a float of it.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: $NAME = <... BigInt(...) ...>
+                - patterns:
+                    - pattern: $NAME = <... $BIG ...>
+                    - metavariable-regex:
+                        metavariable: $BIG
+                        regex: "[0-9][0-9_]*n"
+            - pattern-not: $NAME = <... Number(...) ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (.*([\W_]|(?<=[a-z])(?=[A-Z])))?(?i:(sub)?total|amount|price|balance|fee|refund|payout)s?(_?(?i:usd|eur|cents|wei))?$

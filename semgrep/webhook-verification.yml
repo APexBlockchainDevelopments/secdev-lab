@@ -1,0 +1,227 @@
+# A Stripe webhook is a public endpoint. Until constructEvent() has checked the signature,
+# the request body is whatever the sender typed. These rules read Express handlers.
+#
+# In the patterns below, `(...) => { ... }` also stands for `function (...) { ... }` and for
+# async functions, and `$ROUTE.post(...)` for both `router.post(...)` and
+# `router.route(...).post(...)`.
+rules:
+  # Follows the body from the request to the code that ships the order. The only thing that
+  # makes it safe is coming back out of constructEvent(), so a skipped check, a swallowed
+  # error and a missing check are all the same finding.
+  - id: webhook-fulfilment-not-guarded-by-signature-verification
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This call ships or credits something based on a webhook body that may not have passed
+      stripe.webhooks.constructEvent(). Anyone can send that body. Use only the event that
+      constructEvent() returns, and stop when it throws.
+    metadata:
+      category: security
+      cwe: "CWE-345: Insufficient Verification of Data Authenticity"
+      confidence: HIGH
+      references:
+        - https://docs.stripe.com/webhooks/signature
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.body
+              - pattern: $REQ.rawBody
+          - pattern-either:
+              - pattern-inside: "($REQ, ...) => { ... }"
+              - pattern-inside: "function $HANDLER($REQ, ...) { ... }"
+          # It's a webhook if the route or the function is called one, or if it runs Stripe's
+          # check. The route alone can be just "/" when the router is mounted at /webhooks.
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: $ROUTER.post($NAME, ...)
+                      - pattern-inside: $ROUTER.route($NAME).post(...)
+                      - pattern-inside: $ROUTER.use($NAME, ...)
+                      - pattern-inside: "$NAME = <... (...) => { ... } ...>"
+                      - pattern-inside: "function $NAME(...) { ... }"
+                  - metavariable-regex:
+                      metavariable: $NAME
+                      regex: (?i).*(webhook|/stripe\W*$)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: "(...) => { ... <... $CHECK(...) ...>; ... }"
+                      - pattern-inside: "function $HANDLER(...) { ... <... $CHECK(...) ...>; ... }"
+                  - metavariable-regex:
+                      metavariable: $CHECK
+                      regex: (?s).*\.webhooks\s*\.constructEvent
+          # Shopify, GitHub and others sign their webhooks too, each in its own way. Some shops
+          # have a function for it, so a call with "verify" or "signature" in its name will do.
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: "(...) => { ... <... $CHECK(...) ...>; ... }"
+                    - pattern: "function $HANDLER(...) { ... <... $CHECK(...) ...>; ... }"
+                - metavariable-regex:
+                    metavariable: $CHECK
+                    regex: (?is).*(hmac|timingSafeEqual|verif|signature)[\w.\s]*$
+          # Middleware checks it, going by its name. Or it asks people to log in, so this isn't a
+          # webhook at all.
+          - pattern-not-inside:
+              patterns:
+                - pattern: $ROUTE.post(..., $MIDDLEWARE, ...)
+                - metavariable-regex:
+                    metavariable: $MIDDLEWARE
+                    regex: ^[\w.]*(?i:verif|signature|auth|admin|login)
+    pattern-sanitizers:
+      - pattern: $STRIPE.webhooks.constructEvent(...)
+      - pattern: $STRIPE.webhooks.constructEventAsync(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $SHIP(...)
+          - metavariable-regex:
+              metavariable: $SHIP
+              regex: (?s)^(.*\.)?(fulfill?|(mark|set)\w*Paid|grant|provision|activate|ship|credit)([_A-Z]\w*)?$
+
+  # A webhook that never checks a signature, whatever its code goes on to do.
+  - id: webhook-route-with-no-signature-verification-anywhere
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Nothing in this webhook handler checks a signature. If no middleware does it either,
+      anyone can send events to it.
+    metadata:
+      category: security
+      cwe: "CWE-345: Insufficient Verification of Data Authenticity"
+      confidence: MEDIUM
+    patterns:
+      # The handler is written here, perhaps inside a wrapper such as asyncHandler().
+      - pattern-either:
+          - pattern: "$ROUTER.post($PATH, ..., <... (...) => { ... } ...>)"
+          - pattern: "$ROUTER.route($PATH).post(..., <... (...) => { ... } ...>)"
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: (?i).*(webhook|/stripe\W*$)
+      # It runs Stripe's check, compares an HMAC, or leaves the check to another function. The
+      # end of the regex keeps out calls such as headers['stripe-signature'].split().
+      - pattern-not:
+          patterns:
+            - pattern: "$ROUTE.post(..., <... (...) => { ... <... $CHECK(...) ...>; ... } ...>)"
+            - metavariable-regex:
+                metavariable: $CHECK
+                regex: (?is).*(constructEvent|hmac|timingSafeEqual|verif|signature)[\w.\s]*$
+      # Middleware, as above.
+      - pattern-not:
+          patterns:
+            - pattern: $ROUTE.post(..., $MIDDLEWARE, ...)
+            - metavariable-regex:
+                metavariable: $MIDDLEWARE
+                regex: ^[\w.]*(?i:verif|signature|auth|admin|login)
+
+  # The check runs only if a secret is set, or only if the sender bothered to sign. Stripe's own
+  # sample servers do it like this.
+  - id: webhook-signature-check-is-optional
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This handler checks the signature only under a condition, and otherwise takes the event as
+      it is. If a setting is missing, the check is off and no error says so. Always check, and
+      refuse to start without a secret.
+    metadata:
+      category: security
+      cwe: "CWE-636: Not Failing Securely ('Failing Open')"
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          # The condition asks for something that the check itself needs: the secret, the header.
+          - pattern: |
+              if (<... $NEEDED ...>) { ... $STRIPE.webhooks.$CHECK(..., $NEEDED, ...); ... }
+          # Or for some other setting, such as NODE_ENV.
+          - pattern: |
+              if (<... process.env.$SETTING ...>) { ... $STRIPE.webhooks.$CHECK(...); ... }
+          # Or for anything at all, and the other choice is the body.
+          - pattern: "$CONDITION ? <... $STRIPE.webhooks.$CHECK(...) ...> : <... $REQ.body ...>"
+      - metavariable-regex:
+          metavariable: $CHECK
+          regex: constructEvent
+      # Without it, the handler stops.
+      - pattern-not: |
+          if (...) { ... } else { ... return ...; }
+      - pattern-not: |
+          if (...) { ... } else { ... throw ...; }
+      # Or it checks with another secret, one for live and one for test events.
+      - pattern-not: |
+          if (...) { ... } else { ... $STRIPE.webhooks.$CHECK(...); ... }
+
+  # The error handling that turns a failed check into a log line. Like the rule above, it doesn't
+  # need to recognise the function that ships.
+  - id: webhook-signature-error-swallowed
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      When this check fails, the catch block lets the handler carry on. Return a 400 or
+      rethrow, so that an event with a bad signature is never processed.
+    metadata:
+      category: security
+      cwe: "CWE-390: Detection of Error Condition Without Action"
+      confidence: HIGH
+    options:
+      # `... return ...;` has to be the end of the catch block itself. Without this option, the
+      # return in `if (production) return;` would do. Semgrep calls the option experimental, so
+      # run the tests before moving to another version.
+      go_deeper_stmt: false
+    patterns:
+      - pattern-either:
+          # The body has just failed the check, and the catch hands it back.
+          - pattern: |
+              try { ... $STRIPE.webhooks.$CHECK(...); ... } catch ($ERR) { ... return JSON.parse(...); }
+          - pattern: "$STRIPE.webhooks.$CHECK(...).catch((...) => { ... return JSON.parse(...); })"
+          # Or the catch block doesn't stop the handler, and more code follows.
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      try { ... $STRIPE.webhooks.$CHECK(...); ... } catch ($ERR) { ... }
+                  - pattern: |
+                      try { ... $STRIPE.webhooks.$CHECK(...); ... } catch ($ERR) { ... } finally { ... }
+              - pattern-either:
+                  - pattern-inside: |
+                      try { ... } catch ($ERR) { ... }
+                      $NEXT
+                  - pattern-inside: |
+                      try { ... } catch ($ERR) { ... } finally { ... }
+                      $NEXT
+                  - pattern-inside: |
+                      if ($CONDITION) { ... try { ... } catch ($ERR) { ... } }
+                      $NEXT
+              - pattern-not: |
+                  try { ... } catch ($ERR) { ... return ...; }
+              - pattern-not: |
+                  try { ... } catch ($ERR) { ... throw ...; }
+              - pattern-not: |
+                  try { ... } catch ($ERR) { ... return ...; } finally { ... }
+              - pattern-not: |
+                  try { ... } catch ($ERR) { ... throw ...; } finally { ... }
+              # It stops a little later, because there is no event.
+              - pattern-not-inside: |
+                  let $EVENT;
+                  ...
+                  try { ... $EVENT = <... $STRIPE.webhooks.$CHECK(...) ...>; ... } catch ($ERR) { ... }
+                  ...
+                  if (!$EVENT) return ...;
+              - pattern-not-inside: |
+                  let $EVENT;
+                  ...
+                  try { ... $EVENT = <... $STRIPE.webhooks.$CHECK(...) ...>; ... } catch ($ERR) { ... }
+                  ...
+                  if (!$EVENT) { ... return ...; }
+              - pattern-not-inside: |
+                  let $EVENT = null;
+                  ...
+                  try { ... $EVENT = <... $STRIPE.webhooks.$CHECK(...) ...>; ... } catch ($ERR) { ... }
+                  ...
+                  if (!$EVENT) return ...;
+              - pattern-not-inside: |
+                  let $EVENT = null;
+                  ...
+                  try { ... $EVENT = <... $STRIPE.webhooks.$CHECK(...) ...>; ... } catch ($ERR) { ... }
+                  ...
+                  if (!$EVENT) { ... return ...; }
+      - metavariable-regex:
+          metavariable: $CHECK
+          regex: constructEvent
+      - focus-metavariable: $STRIPE

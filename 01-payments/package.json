@@ -1,0 +1,20 @@
+{
+  "name": "secdev-lab-payments",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A Stripe webhook that checks signatures and ships forged orders anyway, and the fix.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "demo": "node demo.js",
+    "start:vulnerable": "node vulnerable/server.js",
+    "start:fixed": "node fixed/server.js",
+    "test": "node --test-reporter=spec test/webhook.test.js"
+  },
+  "dependencies": {
+    "express": "5.3.0",
+    "stripe": "23.4.0"
+  }
+}

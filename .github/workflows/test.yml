@@ -1,0 +1,74 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  payments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: 01-payments
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run demo
+
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: 02-oracle
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.7.1
+      - run: forge fmt --check
+      - run: forge test
+
+  ai-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: 03-review-bias
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest
+
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SEMGREP_SEND_METRICS: "off"
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # `--test` exits with 0 even when a rule file is broken or Semgrep itself crashes, so
+      # this looks for the line that says all seven passed.
+      - name: Every rule passes its own cases
+        run: |
+          uvx semgrep@1.164.0 scan --test semgrep/ | tee /dev/stderr | grep "7/7: ✓ All tests passed"
+      - name: The rules find the bug in part 1 and nothing in its fix
+        run: |
+          count() { uvx semgrep@1.164.0 scan --config semgrep/ --json "$1" | jq '.results | length'; }
+          test "$(count 01-payments/vulnerable)" = 3
+          test "$(count 01-payments/fixed)" = 0
